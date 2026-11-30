@@ -1,0 +1,68 @@
+# Tích hợp Firebase cho website STEM v24
+
+## Trạng thái
+- Website giữ nguyên nội dung học tập, ôn tập, hình ảnh và video của v24.
+- Đã thêm lớp kết nối Firebase Authentication + Cloud Firestore (SDK compat CDN).
+- Học sinh đăng nhập ẩn danh để có UID riêng; mỗi lần bấm Bắt đầu tạo một attempt riêng. Hồ sơ học sinh được gom theo UID, lịch sử nằm trong `students/{uid}/attempts/{attemptId}`.
+- Giáo viên đăng nhập email/mật khẩu trong khu vực Giáo viên. Dashboard đọc danh sách học sinh và lịch sử.
+- Chưa thể kết nối thực tế cho tới khi điền Firebase Web config của dự án bạn vào `index.html`.
+
+## 1. Điền Firebase Web config
+Firebase Console → Project settings (bánh răng) → General → Your apps → ứng dụng `STEM_HocSinh` → SDK setup and configuration → Config.
+Trong `index.html`, tìm `const FIREBASE_CONFIG` và thay các giá trị `PASTE_...` bằng đúng cấu hình của dự án. Không gửi private key hoặc mật khẩu.
+
+## 2. Bật đăng nhập ẩn danh cho học sinh
+Authentication → Sign-in method → Add new provider → Anonymous → Enable → Save.
+Email/Password đã bật cho giáo viên thì giữ nguyên.
+
+## 3. Tạo teacher document
+Collection: `teachers`; Document ID phải đúng User UID trong Authentication → Users. Fields:
+- `email` (string): email tài khoản giáo viên
+- `role` (string): `teacher`
+- `active` (boolean): `true`
+- `createdAt` (timestamp)
+Nếu trước đó đã tạo collection có tên `Giáo viên`, tạo thêm collection `teachers` theo cấu trúc trên (không xóa collection cũ).
+
+## 4. Firestore Rules
+Firestore → Rules, thay toàn bộ bằng quy tắc sau rồi Publish. Quy tắc cho phép người học ẩn danh chỉ đọc/ghi hồ sơ của UID mình; giáo viên chỉ đọc dữ liệu khi có document `teachers/{uid}` hợp lệ. Không cho client tự cấp quyền giáo viên.
+
+```javascript
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isTeacher() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/teachers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/teachers/$(request.auth.uid)).data.role == 'teacher'
+        && get(/databases/$(database)/documents/teachers/$(request.auth.uid)).data.active == true;
+    }
+    match /teachers/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create, update, delete: if false;
+    }
+    match /students/{uid} {
+      allow create, read, update: if signedIn() && request.auth.uid == uid || isTeacher();
+      allow delete: if isTeacher();
+      match /attempts/{attemptId} {
+        allow create, read, update: if signedIn() && request.auth.uid == uid || isTeacher();
+        allow delete: if isTeacher();
+      }
+    }
+  }
+}
+```
+
+## 5. Cách kiểm tra
+1. Deploy website lên GitHub Pages sau khi điền config.
+2. Mở website, nhập tên/lớp, bắt đầu và trả lời một số câu trong Học tập.
+3. Firestore → Data: kiểm tra `students` → UID → `attempts` có bản ghi.
+4. Mở Khu vực giáo viên ở thanh dưới, đăng nhập email/mật khẩu. Tài khoản phải có document `teachers/{UID}`.
+
+## Phân loại kết quả
+Tỷ lệ đúng/sai chỉ lấy các câu hỏi có đáp án chấm đúng/sai trong phần Học tập: `n1q1`, `n1q2`, `n1videoq1`, `n1videoq2`, `n2q1`, `n2t2`. Dự đoán, video đã xem, câu ghi nhận, câu tự luận, ý tưởng và các hoạt động khám phá không đưa vào mẫu số. Các bài Ôn tập hiện được giữ nguyên và chưa đưa vào thống kê Học tập.
+
+## Lưu ý
+- Đây là tích hợp Firestore/Auth; Storage chưa cần bật vì ảnh/video bài học hiện được phục vụ trực tiếp từ các tệp trong GitHub Pages. Nếu sau này giáo viên tải tệp lên từ dashboard, mới cần thêm dịch vụ lưu trữ ngoài như Supabase Storage.
+- Không bật quyền Firestore công khai. Không đưa mật khẩu, service account key hoặc Supabase service-role key vào website.
+- Lịch sử lần học được lưu riêng. Dữ liệu localStorage vẫn giữ để trang học tiếp tục hoạt động khi mạng chập chờn; đồng bộ đám mây cần có kết nối mạng.
